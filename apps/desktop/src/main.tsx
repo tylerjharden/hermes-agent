@@ -39,6 +39,7 @@ import { RootErrorBoundary } from './components/error-boundary'
 import { HapticsProvider } from './components/haptics-provider'
 import { RootTooltipProvider } from './components/ui/tooltip'
 import { ProfileI18nProvider as I18nProvider } from './i18n/profile-provider'
+import { startChunkLoadRecovery } from './lib/chunk-load-recovery'
 import { installClipboardShim } from './lib/clipboard'
 import { listenForCloudSignIn } from './lib/cloud-signin'
 import { installImeEscapeGuard } from './lib/ime'
@@ -57,6 +58,11 @@ import { redialAfterNousSignIn } from './store/window-machine-redial'
 import { isAuxiliaryWindow } from './store/windows'
 import { ThemeProvider } from './themes/context'
 
+// Webapp only: a browser tab left open across an agent upgrade references deleted
+// hashed chunks; reload once into the newer build when a lazy import fails (#172559).
+if (import.meta.env.PROD) {
+  startChunkLoadRecovery()
+}
 installClipboardShim()
 // Desktop and the Webapp: a Cloud machine's refused Nous login, met by a request the user made,
 // shows the one sign-in prompt.
