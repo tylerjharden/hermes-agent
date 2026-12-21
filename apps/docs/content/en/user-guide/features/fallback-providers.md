@@ -44,11 +44,13 @@ When a rate-limit response names its reset time, the primary is benched until ex
 ```yaml
 fallback:
   min_switch_reset_seconds: 120   # 0 (default) = always switch
+  on_usage_window: true           # false (default) = pause on plan usage-window / allowance limits
 ```
 
 | Key | Default | Effect |
 |-----|---------|--------|
 | `fallback.min_switch_reset_seconds` | `0` (off) | A rate-limited primary whose declared reset is sooner than this many seconds is not swapped for a fallback; the retry backoff waits out the window instead. |
+| `fallback.on_usage_window` | `false` (off) | By default, plan usage-window limits (such as a Nous usage-window HTTP 402) and provider-hook quota-exhausted allowance opt-outs (such as Google AI Ultra's monthly allowance HTTP 429) pause the turn rather than silently switching providers. Set `true` to let those limits walk your configured `fallback_providers` chain (skipping sibling entries on the same exhausted credential for account-wide quota walls) and allow `auto` auxiliary tasks to fail over as well. Non-quota refusals (policy blocks, geo-blocks, unsupported models, auth errors) remain fail-closed. |
 
 Gemini fallback entries accept `gemini`, `google`, `google-gemini`, and
 `google-ai-studio` (provided by the official `google` plugin, which new installs

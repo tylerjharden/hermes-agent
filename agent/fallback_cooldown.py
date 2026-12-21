@@ -39,6 +39,46 @@ def _provider_reset_delay(reset_at) -> float | None:
     return None
 
 
+def fallback_on_usage_window() -> bool:
+    """Opt-in ``fallback.on_usage_window`` (default False, #166022): allow configured
+    ``fallback_providers`` to handle plan usage-window refusals and provider-hook
+    quota-exhausted allowance opt-outs instead of ending the turn until reset."""
+    try:
+        from hermes_cli.config import load_config
+        from hermes_cli.config_schema import FallbackSection
+
+        return bool(FallbackSection.from_config(load_config()).on_usage_window)
+    except (OSError, ValueError, TypeError, KeyError, ImportError, AttributeError):
+        return False
+
+
+def is_plan_limit_fallback_opt_out(classified) -> bool:
+    """Whether *classified* is a plan usage-window refusal or a provider-hook opt-out on an
+    exhausted quota/allowance window (never deterministic policy/auth/region/model refusals)."""
+    ctx = getattr(classified, "error_context", None) or {}
+    if not isinstance(ctx, dict):
+        return False
+    if ctx.get("usage_window"):
+        return True
+    return (
+        bool(ctx.get("hook_declines_fallback"))
+        and getattr(classified, "reason", None) in _RATE_LIMIT_FAILOVER_REASONS
+        and bool(ctx.get("quota_exhausted"))
+    )
+
+
+def effective_hook_declines_fallback(classified) -> bool:
+    """Whether a provider/plugin hook's ``should_fallback=False`` opt-out still vetoes fallback.
+
+    Preserves all non-quota vetoes (policy, auth, region, unsupported model, malformed request).
+    When ``fallback.on_usage_window`` is enabled, quota-exhausted allowance opt-outs yield to
+    the user's configured ``fallback_providers`` chain."""
+    ctx = getattr(classified, "error_context", None) or {}
+    if not isinstance(ctx, dict) or not ctx.get("hook_declines_fallback"):
+        return False
+    return not (is_plan_limit_fallback_opt_out(classified) and fallback_on_usage_window())
+
+
 def switch_deferred_by_reset(agent, reason: FailoverReason | None, reset_at) -> bool:
     """Opt-in ``fallback.min_switch_reset_seconds`` (default 0 = off, #117484): when the primary's
     rate limit reopens sooner than N seconds, switching model mid-task costs more than waiting, so

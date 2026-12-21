@@ -30,9 +30,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "model": "",
     "providers": {},
     "fallback_providers": [],
-    # min_switch_reset_seconds: opt-in (0 = off). When a rate-limited primary declares a reset
-    # sooner than this many seconds, stay on it (the retry backoff rides out the window) instead
-    # of switching the turn to a fallback model.
+    # min_switch_reset_seconds (0 = off): stay on primary if reset is sooner than N s.
+    # on_usage_window (false = off): let plan usage-window / quota-exhausted hook opt-outs walk
+    # fallback_providers instead of ending the turn.
     "fallback": FallbackSection.defaults(),
     "credential_pool_strategies": {},
     "toolsets": ["hermes-cli"],

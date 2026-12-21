@@ -345,7 +345,13 @@ def settle_unrecovered_error(
         classified.reason == FailoverReason.reasoning_mandatory
         and getattr(_retry, "reasoning_mandatory_retry_visit", None) == route_visit(agent)
     )
-    _hook_declines_fallback = bool((getattr(classified, "error_context", None) or {}).get("hook_declines_fallback"))
+    from agent.backend_identity import FailureScope
+    from agent.fallback_cooldown import (
+        effective_hook_declines_fallback, fallback_on_usage_window, is_plan_limit_fallback_opt_out,
+    )
+    _err_ctx = getattr(classified, "error_context", None) or {}
+    _hook_declines_fallback = effective_hook_declines_fallback(classified)
+    _plan_limit_fallback = is_plan_limit_fallback_opt_out(classified) and fallback_on_usage_window()
     is_client_error = (
         is_local_validation_error
         or shrink_spent
@@ -353,7 +359,7 @@ def settle_unrecovered_error(
         or (
             not classified.retryable
             and not classified.should_compress
-            and (classified.reason not in RETRYABLE_CLIENT_REASONS or _hook_declines_fallback)
+            and (classified.reason not in RETRYABLE_CLIENT_REASONS or _hook_declines_fallback or _plan_limit_fallback)
         )
     ) and not is_context_length_error
 
@@ -387,15 +393,23 @@ def settle_unrecovered_error(
         # A provider error-classifier hook that declined fallback vetoes every eager reason below.
         _unclassified_local = is_local_validation_error and classified.reason == FailoverReason.unknown
         if not _hook_declines_fallback and (
-            classified.should_fallback or _unclassified_local or shrink_spent or reasoning_spent
+            classified.should_fallback or _plan_limit_fallback or _unclassified_local or shrink_spent or reasoning_spent
         ):
             # Announce the fallback only when a chain exists, else "trying fallback..." lies
             # before a silent abort.
             if agent._has_pending_fallback():
                 _label = _NONRETRYABLE_LABELS.get(classified.reason, f"Non-retryable error (HTTP {status_code})")
                 agent._buffer_diagnostic_status(f"⚠️ {_label} — trying fallback...")
-            reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
-            if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
+            if "reset_at" in _err_ctx:
+                reset_at = _err_ctx.get("reset_at")
+            else:
+                reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
+            _fb_kwargs = (
+                {"failure_scope": FailureScope.CREDENTIAL}
+                if (_plan_limit_fallback and _err_ctx.get("quota_exhausted"))
+                else {}
+            )
+            if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at, **_fb_kwargs):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.
                 active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)

@@ -1900,23 +1900,43 @@ def route_classified_error(
     _is_zai_coding_overload = is_zai_coding_overload_error(base_url=str(base_url), model=model, error=api_error)
     if _is_zai_coding_overload:
         max_retries = max(max_retries, zai_coding_overload_retry_ceiling())
+    from agent.backend_identity import FailureScope
+    from agent.fallback_cooldown import (
+        effective_hook_declines_fallback, fallback_on_usage_window, is_plan_limit_fallback_opt_out,
+    )
     _err_ctx = getattr(classified, "error_context", None) or {}
+    _is_usage_window = bool(_err_ctx.get("usage_window"))
+    _allow_plan_limit_fallback = is_plan_limit_fallback_opt_out(classified) and fallback_on_usage_window()
+    _usage_window_blocked = _is_usage_window and not _allow_plan_limit_fallback
+    _hook_blocked = effective_hook_declines_fallback(classified)
     _should_fallback = (
         (is_rate_limited and _wrapped_output_cap_budget is None)
         or (_is_transport_failure and retry_count >= 2)
-    ) and not _err_ctx.get("usage_window") and not _err_ctx.get("hook_declines_fallback")  # never switch models on a plan limit or hook opt-out
+    ) and not _usage_window_blocked and not _hook_blocked  # default: never switch models on a plan limit or hook opt-out
     if _should_fallback and agent._fallback_index < len(agent._fallback_chain):
         # No eager fallback while credential pool rotation may recover. Exception: an
-        # upstream-aggregator 429 — the pool can't help, always fall back.
+        # upstream-aggregator 429 or a provider hook that already declined rotation — the pool can't help.
         # Fixes #11314.
         _is_upstream = classified.reason == FailoverReason.upstream_rate_limit
         pool_may_recover = (
-            False if _is_upstream else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
+            False
+            if (_is_upstream or _err_ctx.get("hook_declines_rotation"))
+            else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
         )
         if not pool_may_recover:
             agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))
-            reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
-            if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
+            if "reset_at" in _err_ctx:
+                reset_at = _err_ctx.get("reset_at")
+            else:
+                reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
+                if reset_at is None and _is_usage_window:
+                    reset_at = _usage_window_reset_context(agent).get("reset_at")
+            _fb_kwargs = (
+                {"failure_scope": FailureScope.CREDENTIAL}
+                if (_allow_plan_limit_fallback and _err_ctx.get("quota_exhausted"))
+                else {}
+            )
+            if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at, **_fb_kwargs):
                 return _fallback_break()
 
     # A 401/403 surviving credential refresh means a broken credential or endpoint:

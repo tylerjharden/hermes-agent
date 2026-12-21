@@ -87,7 +87,9 @@ def fallback_label(failure: Failure, *, rung_spent: bool = False) -> Optional[st
     reason, context = verdict.reason, verdict.error_context
     structured = "structured provider error" if context.get("statusless_structured") else None
     if context.get("hook_declines_fallback"):
-        return None
+        from agent.fallback_cooldown import fallback_on_usage_window, is_plan_limit_fallback_opt_out
+        if not (is_plan_limit_fallback_opt_out(verdict) and fallback_on_usage_window()):
+            return None
     if benches_provider(verdict):
         return PAYMENT_ERROR
     if reason is _R.timeout:
