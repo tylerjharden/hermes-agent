@@ -1,13 +1,11 @@
-import { atom, host } from '@hermes/plugin-sdk'
+import { atom } from '@hermes/plugin-sdk'
 import { useEffect } from 'react'
 
-import { canonicalChatIds } from './canonical-chat'
 import { $lastRoster } from './data'
 import type { useRoster } from './data'
-import { displayName } from './labels'
+import { publishWorkspaceOwnerMeta } from './owner-labels'
 import { pullServerAvatars } from './profile-ops'
 import { trackInboundActivity } from './roster-actions'
-import { botRosterMeta, botWorkspaceOwnerKey } from './routing'
 import { backfillMessagingProtocol } from './soul'
 import type { GatewaySource } from './types'
 import type { BotMeta, RosterRow } from './types'
@@ -38,10 +36,7 @@ export function publishRosterSnapshot({
   $lastRoster.set(roster.filter(row => !row?.ghost))
   // Tabs caption a bot chat by its bot (#99152); republished with the
   // roster so a rename follows and tiles restored at boot resolve.
-  roster.forEach(bot => {
-    host.setWorkspaceOwnerLabel?.(botWorkspaceOwnerKey(bot), displayName(bot, botRosterMeta(bot, allMeta)))
-    host.setWorkspaceOwnerChats?.(botWorkspaceOwnerKey(bot), canonicalChatIds(bot))
-  })
+  publishWorkspaceOwnerMeta(roster, allMeta, data?.fetchedAt)
 
   if (Array.isArray(data?.sources)) {
     $lastSources.set(data.sources)

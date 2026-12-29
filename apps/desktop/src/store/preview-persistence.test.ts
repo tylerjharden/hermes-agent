@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { decodePreviewTabs } from './preview'
 
@@ -93,5 +94,49 @@ describe('persisted preview migration', () => {
     )
 
     expect(restored?.target.previewKind).toBe('text')
+  })
+})
+
+describe('cross-tab preview tab persistence (#178649)', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
+  it('switching bot preview scopes never echoes stale storage over another tab’s pinned tabs', async () => {
+    vi.resetModules()
+    const preview = await import('./preview')
+
+    preview.setPreviewScope('atlas')
+
+    // Another web-view tab opens and pins a workspace preview tab on `plato`.
+    const pinnedRecord = {
+      plato: [
+        {
+          id: 'url:https://pinned.example',
+          pinned: true,
+          target: {
+            kind: 'url',
+            label: 'Pinned Docs',
+            source: 'https://pinned.example',
+            url: 'https://pinned.example'
+          }
+        }
+      ]
+    }
+    const encoded = JSON.stringify(pinnedRecord)
+    window.localStorage.setItem('hermes.desktop.previewTabs.v2', encoded)
+
+    // Focusing another bot tab in this older window must not overwrite storage with an empty snapshot.
+    preview.setPreviewScope('plato')
+    const stored = JSON.parse(window.localStorage.getItem('hermes.desktop.previewTabs.v2') || '{}')
+    expect(stored.plato?.map((tab: { id: string }) => tab.id)).toEqual(['url:https://pinned.example'])
+
+    // And a storage event from the sibling tab refreshes this window's bucket cache.
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'hermes.desktop.previewTabs.v2', newValue: encoded })
+    )
+    preview.setPreviewScope('atlas')
+    preview.setPreviewScope('plato')
+    expect(preview.$previewTabs.get().map(tab => tab.id)).toEqual(['url:https://pinned.example'])
   })
 })

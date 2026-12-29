@@ -24,7 +24,7 @@ import {
   fileExtension,
   isRenamedDescendantPath
 } from '@/lib/preview-file-target'
-import { readJson, writeKey } from '@/lib/storage'
+import { readJson } from '@/lib/storage'
 import { normalize } from '@/lib/text'
 
 import { $browserPages, forgetBrowserPage } from './browser-pages'
@@ -45,6 +45,13 @@ import {
   setPendingRuntime,
   tabsOnSameMachine
 } from './preview-ownership'
+import {
+  loadPreviewTabBuckets,
+  persistMergedPreviewTabBuckets,
+  type PreviewTabsByProfile,
+  refreshPreviewTabBucketsFromStorage,
+  TABS_STORAGE_KEY
+} from './preview-storage'
 import { normalizeProfileKey } from './profile'
 import {
   $activeSessionId,
@@ -134,7 +141,6 @@ export interface PreviewTab {
   room?: string
 }
 
-const TABS_STORAGE_KEY = 'hermes.desktop.previewTabs.v2'
 /** Superseded by the tab list above; cleared so it can't leak forever. */
 const LEGACY_SESSION_REGISTRY_KEY = 'hermes.desktop.sessionPreviews.v1'
 
@@ -214,36 +220,9 @@ function parseTabList(parsed: unknown): PreviewTab[] {
 }
 
 /** The tabs a profile's rail is showing, keyed by profile. */
-type TabsByProfile = Map<string, PreviewTab[]>
-
-/** Read every profile's bucket. A value written by a build that stored ONE
- *  global array is held back and adopted by the first scope to arrive rather
- *  than dropped — tabs the user can see are the tabs that must survive. */
-let pendingLegacyTabs: PreviewTab[] | null = null
-
-function loadTabsByProfile(): TabsByProfile {
-  const stored = readJson<unknown>(TABS_STORAGE_KEY)
-
-  if (Array.isArray(stored)) {
-    pendingLegacyTabs = parseTabList(stored)
-
-    return new Map()
-  }
-
-  if (!stored || typeof stored !== 'object') {
-    return new Map()
-  }
-
-  const byProfile: TabsByProfile = new Map()
-
-  for (const [key, value] of Object.entries(stored as Record<string, unknown>)) {
-    byProfile.set(normalizeProfileKey(key), parseTabList(value))
-  }
-
-  return byProfile
-}
-
-const tabsByProfile = loadTabsByProfile()
+const loadedPreviewBuckets = loadPreviewTabBuckets(parseTabList)
+let pendingLegacyTabs: PreviewTab[] | null = loadedPreviewBuckets.legacy
+const tabsByProfile: PreviewTabsByProfile<PreviewTab> = loadedPreviewBuckets.byProfile
 
 /** Inline bytes are not restorable. Strip them from images, and skip remote
  *  HTML and artifact tabs that cannot render without their in-memory payload. */
@@ -256,23 +235,8 @@ function persistableTabs(tabs: PreviewTab[]): PreviewTab[] {
   )
 }
 
-function persistTabs() {
-  // Built with defineProperty semantics: a profile key like `__proto__` stays an own key.
-  const buckets = Object.fromEntries(
-    [...tabsByProfile]
-      .map(([key, tabs]) => [key, persistableTabs(tabs)] as const)
-      .filter(([, tabs]) => tabs.length > 0)
-  )
-
-  // `dataUrl` holds inline bytes that cannot be restored; drop the key wherever
-  // it survives the filter above (an image tab). An empty map removes the key
-  // rather than storing `{}`, matching the tiles store.
-  writeKey(
-    TABS_STORAGE_KEY,
-    Object.keys(buckets).length === 0
-      ? null
-      : JSON.stringify(buckets, (key, value) => (key === 'dataUrl' ? undefined : value))
-  )
+function persistTabs(touchedKeys: readonly string[] = [...tabsByProfile.keys()]) {
+  persistMergedPreviewTabBuckets(tabsByProfile, touchedKeys, parseTabList, persistableTabs)
 }
 
 // Tabs are scoped to THE CHAT ON SCREEN, not to the window's gateway socket.
@@ -307,7 +271,7 @@ $previewTabs.subscribe(tabs => {
 
   // `subscribe` hands a readonly view; the bucket is a mutable store of its own.
   tabsByProfile.set(viewKey, [...tabs])
-  persistTabs()
+  persistTabs([viewKey])
   forgetGonePendingTabs()
 })
 
@@ -345,11 +309,19 @@ function applyPreviewScope(next: string) {
   if (pendingLegacyTabs) {
     tabsByProfile.set(next, [...(tabsByProfile.get(next) ?? []), ...pendingLegacyTabs])
     pendingLegacyTabs = null
-    persistTabs()
+    persistTabs([next])
   }
 
   viewKey = next
-  $previewTabs.set(tabsByProfile.get(next) ?? [])
+  // Swapping to another profile's cached bucket is a read, not a user edit:
+  // echoing it back to storage overwrites tabs another browser tab pinned (#178649).
+  adoptingStoredTabs = true
+
+  try {
+    $previewTabs.set(tabsByProfile.get(next) ?? [])
+  } finally {
+    adoptingStoredTabs = false
+  }
 }
 
 /** Drop one profile's rail. Delete counterpart of the tiles store's
@@ -361,10 +333,16 @@ export function dropPreviewTabsForProfile(profile: string, local = true) {
   const key = normalizeProfileKey(profile)
 
   tabsByProfile.delete(key)
-  persistTabs()
+  persistTabs([key])
 
   if (key === viewKey) {
-    $previewTabs.set([])
+    adoptingStoredTabs = true
+
+    try {
+      $previewTabs.set([])
+    } finally {
+      adoptingStoredTabs = false
+    }
   } else {
     forgetGonePendingTabs()
   }
@@ -407,10 +385,16 @@ export function migratePreviewTabsForProfile(oldProfile: string, newProfile: str
     viewKey = to
   }
 
-  persistTabs()
+  persistTabs([from, to])
 
   if (wasInView) {
-    $previewTabs.set(tabsByProfile.get(to) ?? [])
+    adoptingStoredTabs = true
+
+    try {
+      $previewTabs.set(tabsByProfile.get(to) ?? [])
+    } finally {
+      adoptingStoredTabs = false
+    }
   }
 
   // P2-7 (#150283): move the imported sign-ins record + per-profile cookie jar (Electron main,
@@ -424,6 +408,12 @@ if (typeof window !== 'undefined') {
   } catch {
     // Storage access can throw in locked-down contexts; nothing depends on it.
   }
+
+  window.addEventListener('storage', event => {
+    if (event.key === TABS_STORAGE_KEY || event.key === null) {
+      refreshPreviewTabBucketsFromStorage(tabsByProfile, parseTabList)
+    }
+  })
 }
 
 /** The tabs an agent tool acting for `owner` (default: the focused session)
@@ -576,19 +566,19 @@ export function rekeyPreviewTabsSession(previousId: string, nextId: string): voi
   const rekey = (tabs: PreviewTab[]) =>
     tabs.some(owned) ? tabs.map(tab => (owned(tab) ? { ...tab, sessionId: to } : tab)) : null
 
-  let backgroundChanged = false
+  const changedBuckets: string[] = []
 
   for (const [key, tabs] of tabsByProfile) {
     const next = key === viewKey ? null : rekey(tabs)
 
     if (next) {
       tabsByProfile.set(key, next)
-      backgroundChanged = true
+      changedBuckets.push(key)
     }
   }
 
-  if (backgroundChanged) {
-    persistTabs()
+  if (changedBuckets.length > 0) {
+    persistTabs(changedBuckets)
   }
 
   const view = rekey($previewTabs.get())

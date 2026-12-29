@@ -3,6 +3,7 @@
 // single subscriber (telemetry, cross-window sync, an audit log) can observe all
 // of it without instrumenting each call site. No listeners by default → no cost.
 
+import { retrySetItemAfterReclaim } from './storage-quota-reclaim'
 import { isSharedPreferenceKey } from './ui-preferences/keys'
 
 export interface PersistenceEvent {
@@ -87,7 +88,17 @@ function rawWrite(key: string, value: null | string): boolean {
     }
 
     return true
-  } catch {
+  } catch (error) {
+    if (value !== null) {
+      try {
+        if (retrySetItemAfterReclaim(window.localStorage, key, value, error)) {
+          return true
+        }
+      } catch {
+        // Storage unavailable.
+      }
+    }
+
     // Storage is best-effort; never let a quota/permission error break the UI.
     return false
   }

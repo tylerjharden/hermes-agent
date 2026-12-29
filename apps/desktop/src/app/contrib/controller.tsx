@@ -94,11 +94,12 @@ import {
   $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
+  $unlistedSessionOwnerRows,
   ownerLookupSessionRows,
   sessionMatchesStoredId
 } from '@/store/session'
 import { watchSessionPins } from '@/store/session-pin-sync'
-import { $botChatScopes } from '@/store/session-states'
+import { $botChatScopes, $sessionTiles } from '@/store/session-states'
 import { $portalShell } from '@/store/shell-variant'
 import { $statusbarShown, $statusbarVisible } from '@/store/statusbar-prefs'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@/store/windows'
@@ -567,6 +568,8 @@ const syncWorkspaceTitle = () => {
   // the NEW_SESSION_TITLE placeholder — a loaded gateway chat titled
   // "New session" in the tab while its sidebar row read correctly.
   const stored = selected ? ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, selected)) : null
+  const botScope = selected ? $botChatScopes.get()[selected] : undefined
+  const baseTitle = stored ? storedSessionTitle(stored) : (botScope?.workspaceTabTitle ?? NEW_SESSION_TITLE)
   // A canonical bot chat's face lives in its tab, so only that main tab gets a
   // lead; every other Portal main tab keeps today's icon-less width.
   const botChatTab = Boolean(selected && isCanonicalBotChatSession(selected))
@@ -578,11 +581,7 @@ const syncWorkspaceTitle = () => {
     // that. Keeping it here would re-register the pane on every keystroke.
     // A bot chat reads as its BOT: every canonical Bot Chat is stored under
     // the same name, which told two open bots apart by nothing (#99152).
-    title: workspaceOwnerTitle(
-      stored ? storedSessionTitle(stored) : NEW_SESSION_TITLE,
-      selected ? $botChatScopes.get()[selected] : undefined,
-      selected
-    ),
+    title: workspaceOwnerTitle(baseTitle, botScope, selected),
     data: {
       // Per Figma 00 · Global: Portal chat tabs stay quiet unless the chat has
       // something to say — the sidebar row's working/needs-input/unread mark
@@ -594,11 +593,7 @@ const syncWorkspaceTitle = () => {
           ? () => (
               <BotChatTabLead
                 sessionId={selected}
-                title={
-                  stored
-                    ? storedSessionTitle(stored)
-                    : ($botChatScopes.get()[selected]?.workspaceTabTitle ?? NEW_SESSION_TITLE)
-                }
+                title={baseTitle}
               />
             )
           : selected
@@ -640,6 +635,8 @@ $sessions.listen(syncWorkspaceTitle)
 // whatever it resolved at register time — "New session" for a gateway chat.
 $cronSessions.listen(syncWorkspaceTitle)
 $messagingSessions.listen(syncWorkspaceTitle)
+$unlistedSessionOwnerRows.listen(syncWorkspaceTitle)
+$sessionTiles.listen(syncWorkspaceTitle)
 $botChatScopes.listen(syncWorkspaceTitle)
 // The tab lead is Portal-only chrome: Classic keeps the status dot, the redesign
 // puts the bot's face in the tab. A runtime shell flip must re-register now.

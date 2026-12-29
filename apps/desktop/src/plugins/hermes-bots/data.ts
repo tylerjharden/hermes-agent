@@ -14,6 +14,7 @@ import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
 import { defaultBotMachineName, displayName } from './labels'
 import { findQualifiedMentionBot, keepOwnMentionForms } from './mention-match'
+import { publishWorkspaceOwnerMeta } from './owner-labels'
 import { hydrateRemoteRoster, rosterRevision } from './remote-roster'
 import { ROSTER_POLL_VISIBLE_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterRefetchInterval } from './roster-poll-config'
 import { aliasIdentityFor, beginAliasRouteIndex, botConnectionRoute, botRosterMeta, botRouteKey, botWorkspaceOwnerKey, indexAliasRoutes, requestForBot, resolveBotConnectionRoute, setBotsWorkspaceOwner } from './routing'
@@ -1035,7 +1036,7 @@ async function fetchRosterSnapshot(
     )
 
     const early = mergeMultiSourceRoster({ ...local, profiles: verified }, null, activeConnectionId, previous)
-    await reconcileBotMeta(verified, issuedAt, checkOwner)
+    await reconcileBotMeta(early.profiles ?? verified, issuedAt, checkOwner)
     checkOwner()
     publish({ ...early, fetchedAt: issuedAt, fleetPending: true })
   }
@@ -1109,10 +1110,9 @@ async function reconcileBotMeta(rows: RosterRow[], fetchedAt: number, checkOwner
   const { mergeServerMeta } = await import('./profile-ops')
 
   checkOwner()
-  mergeServerMeta(
-    rows.filter(row => !row?.ghost),
-    fetchedAt
-  )
+  const real = rows.filter(row => !row?.ghost)
+  mergeServerMeta(real, fetchedAt)
+  publishWorkspaceOwnerMeta(real, $botMeta.get(), fetchedAt)
 }
 
 /** The live roster query for one connection with caller-scoped polling and error backoff. */

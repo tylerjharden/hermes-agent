@@ -97,6 +97,9 @@ export interface PaneMirror<T> {
   /** Most retained tiles kept at once; the longest-retained is disposed
    *  first. Required with `retain`: every retained body costs memory. */
   retainLimit?: number
+  /** Preserve an unregistered `${prefix}:<key>` pane in the layout tree instead
+   *  of pruning it (e.g. a remote-connection tile waiting for boot connection). */
+  keepUnwanted?: (key: string) => boolean
 }
 
 function sameDock(a: DockHint, b: DockHint) {
@@ -288,7 +291,9 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     // other profile's tile panes still stacked in. (`registered` is empty after a
     // reload, so the loop above can't catch these.)
     for (const id of treePanesWithPrefix(`${cfg.prefix}:`)) {
-      if (!wanted.has(id.slice(cfg.prefix.length + 1))) {
+      const key = id.slice(cfg.prefix.length + 1)
+
+      if (!wanted.has(key) && !cfg.keepUnwanted?.(key)) {
         removeTreePane(id)
       }
     }

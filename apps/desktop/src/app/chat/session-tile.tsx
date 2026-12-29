@@ -80,6 +80,7 @@ import {
   closeSessionTile,
   discardSessionTile,
   dropSessionState,
+  hasSessionTile,
   patchSessionTile,
   type SessionTile,
   sessionTileDelegate,
@@ -1465,6 +1466,7 @@ export const watchSessionTiles = paneMirror<SessionTile>({
   // (The tab's status dot subscribes to color/state itself, so it needs no
   // `also` entry.)
   also: [
+    $connection,
     $sessions,
     $cronSessions,
     $messagingSessions,
@@ -1521,5 +1523,9 @@ export const watchSessionTiles = paneMirror<SessionTile>({
 
     return true
   },
+  // Before boot settles `$connection`, tiles owned by a remote connection live
+  // in `tilesByProfile` under their composite bucket and are not in `$sessionTiles`
+  // yet — keep their persisted tree slot intact until `$connection` arrives (#178649).
+  keepUnwanted: storedSessionId => !$connection.get() && hasSessionTile(storedSessionId),
   close: requestCloseSessionTile
 })

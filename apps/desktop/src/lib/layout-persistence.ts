@@ -7,6 +7,7 @@ import { readKey, writeKey } from './storage'
 
 interface LayoutEntry {
   capture(): void
+  invalidateStorage(storageKey: null | string): void
   restore(): void
 }
 
@@ -42,6 +43,8 @@ const SCOPE_SUFFIX: Record<LayoutShell, Record<InterfaceMode, string>> = {
   classic: { advanced: '', simple: '.simple' },
   portal: { advanced: '.portal', simple: '.portal.simple' }
 }
+
+const ALL_SCOPE_SUFFIXES = Object.values(SCOPE_SUFFIX).flatMap(modes => Object.values(modes))
 
 const scopeId = (scope: LayoutScope) => SCOPE_SUFFIX[scope.shell][scope.mode]
 
@@ -162,12 +165,31 @@ export function createLayoutPersistence(initial: LayoutScope, persistent: boolea
           write(key, codec.encode(value))
         }
       },
+      invalidateStorage(storageKey: null | string) {
+        if (storageKey === null) {
+          memory.clear()
+
+          return
+        }
+
+        for (const suffix of ALL_SCOPE_SUFFIXES) {
+          if (storageKey === `${key}${suffix}`) {
+            memory.delete(suffix)
+          }
+        }
+      },
       restore() {
         $value.set(load())
       }
     })
 
     return $value
+  }
+
+  if (persistent && typeof window !== 'undefined') {
+    window.addEventListener('storage', event => {
+      entries.forEach(entry => entry.invalidateStorage(event.key))
+    })
   }
 
   return {

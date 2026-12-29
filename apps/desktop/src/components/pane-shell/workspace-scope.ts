@@ -71,7 +71,7 @@ export function setWorkspaceOwnerChats(ownerKey: string, storedSessionIds: reado
 
 /** The owner whose own chat this stored id is. Two machines can hold the same id, so a tab that knows
  *  its owner answers for that owner only, and one that does not (restored at boot) needs a sole claim. */
-function ownerOfChat(storedSessionId: string, ownerKey: string | undefined): string | null {
+export function workspaceOwnerOfChat(storedSessionId: string, ownerKey?: string): string | null {
   const chats = $workspaceOwnerChats.get()
 
   const owners = (ownerKey ? [ownerKey] : Object.keys(chats)).filter(key => chats[key]?.includes(storedSessionId))
@@ -91,7 +91,7 @@ export function workspaceOwnerTitle(
   storedSessionId?: null | string
 ): string {
   const scopeOwner = scope?.workspaceMode === 'bots' ? scope.workspaceOwnerKey : undefined
-  const chatOwner = storedSessionId ? ownerOfChat(storedSessionId, scopeOwner) : null
+  const chatOwner = storedSessionId ? workspaceOwnerOfChat(storedSessionId, scopeOwner) : null
 
   if (chatOwner) {
     return $workspaceOwnerLabels.get()[chatOwner] ?? title

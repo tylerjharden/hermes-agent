@@ -154,3 +154,26 @@ it('never writes another window’s layout when a scope switch arrives from that
   b.change(classic('advanced'))
   expect(window.localStorage.getItem(`${LAYOUT_KEYS.tree}.portal`)).toBe('"mid-resize"')
 })
+
+it('drops cached scope memory when another tab updates that layout key in localStorage (#178649)', () => {
+  window.localStorage.setItem(LAYOUT_KEYS.tree, '"stale-layout"')
+  const tab = createLayoutPersistence(classic('advanced'), true)
+  const $tree = tab.atom(LAYOUT_KEYS.tree, () => 'default', Codecs.json<string>(), true)
+  expect($tree.get()).toBe('stale-layout')
+
+  // Switch to Simple so Classic Advanced sits in the per-scope memory cache.
+  tab.change(classic('simple'))
+
+  // Another browser tab updates Classic Advanced in localStorage.
+  window.localStorage.setItem(LAYOUT_KEYS.tree, '"updated-layout-with-pinned-tab"')
+  window.dispatchEvent(
+    new StorageEvent('storage', {
+      key: LAYOUT_KEYS.tree,
+      newValue: '"updated-layout-with-pinned-tab"'
+    })
+  )
+
+  // Returning to Classic Advanced must load the latest stored layout, not the stale cached copy.
+  tab.change(classic('advanced'))
+  expect($tree.get()).toBe('updated-layout-with-pinned-tab')
+})

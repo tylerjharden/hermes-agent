@@ -11,8 +11,9 @@ import { describe, expect, it } from 'vitest'
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
 import { PortalChatTabMark } from '@/app/chat/sidebar/portal/portal-live-mark'
 import { BotChatTabLead } from '@/components/chat-agent-tab'
+import { setWorkspaceOwnerLabel } from '@/components/pane-shell/workspace-scope'
 import { I18nProvider, setRuntimeI18nLocale } from '@/i18n'
-import { $selectedStoredSessionId } from '@/store/session'
+import { $selectedStoredSessionId, $unlistedSessionOwnerRows } from '@/store/session'
 import { $botChatScopes, $sessionTiles } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 
@@ -100,6 +101,29 @@ describe('the workspace tab lead', () => {
       $selectedStoredSessionId.set(null)
       $sessionTiles.set([])
       setPortalPreferred(false)
+    }
+  })
+
+  it('captions a hidden canonical Bot Chat in main from its scope before its unlisted row lands', () => {
+    const workspaceTitle = () => registry.getArea('panes').find(candidate => candidate.id === 'workspace')!.title
+
+    setWorkspaceOwnerLabel('bot:local::plato', 'Plato')
+    $unlistedSessionOwnerRows.set([])
+    $botChatScopes.set({
+      'plato-main': {
+        workspaceMode: 'bots',
+        workspaceOwnerKey: 'bot:local::plato',
+        workspaceTabTitle: 'Bot Chat'
+      }
+    })
+    $selectedStoredSessionId.set('plato-main')
+
+    try {
+      expect(workspaceTitle()).toBe('Plato')
+    } finally {
+      $botChatScopes.set({})
+      $selectedStoredSessionId.set(null)
+      $unlistedSessionOwnerRows.set([])
     }
   })
 })
