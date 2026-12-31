@@ -265,6 +265,66 @@ def without_gateway_credentials(request) -> tuple[str, list[tuple[str, str]]]:
     return query, [(k, v) for k, v in request.headers.items() if k.lower() not in _GATEWAY_CREDENTIAL_HEADERS]
 
 
+# The mobile app pairs every profile in turn. A shared host for each would keep a
+# Python interpreter per agent resident even after the phone disconnects (#180384).
+# Bound live children across profiles, not just simultaneous requests per home.
+_PAIR_SLOTS = threading.BoundedSemaphore(4)
+_PAIR_GRACE_SECS = 16.0  # POST starts a best-effort reconcile with a 15s deadline
+
+
+def _finish_pair_host(host, slots: threading.BoundedSemaphore) -> None:
+    try:
+        host.shutdown()
+    finally:
+        slots.release()
+
+
+def _after_pair_post(host, slots: threading.BoundedSemaphore) -> None:
+    """Allow the connector's daemon worker to finish without delaying the response."""
+    try:
+        timer = threading.Timer(_PAIR_GRACE_SECS, _finish_pair_host, args=(host, slots))
+        timer.daemon = True
+        timer.start()
+    except (RuntimeError, OSError):
+        _finish_pair_host(host, slots)
+
+
+@contextmanager
+def _pair_host(home: Path, method: str, deadline: float) -> Iterator[Any]:
+    """Never shut down the shared host: it may be busy with unrelated plugin work.
+
+    The forwarding thread owns the slot even if the HTTP waiter times out or is cancelled.
+    Recheck the home after waiting and charge cold startup against the request deadline.
+    """
+    from hermes_cli.plugin_host import PluginHost
+    from hermes_cli.plugin_isolation import refuse_moved_home
+    from hermes_cli.plugins import get_plugin_manager
+
+    slots = _PAIR_SLOTS
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not slots.acquire(timeout=remaining):
+        raise TimeoutError("pairing host queue deadline")
+    host = None
+    try:
+        refuse_moved_home(home)
+        host = PluginHost(get_plugin_manager())
+        host.ensure_started()
+        if time.monotonic() >= deadline:
+            raise TimeoutError("pairing host startup deadline")
+        yield host
+    except BaseException:
+        if host is None:
+            slots.release()
+        else:
+            _finish_pair_host(host, slots)
+        raise
+    else:
+        if method == "POST":
+            _after_pair_post(host, slots)
+        else:
+            _finish_pair_host(host, slots)
+
+
 async def forward_secondary_plugin_request(request, name: str) -> Optional[Response]:
     """Serve ``/api/plugins/<name>/`` for a secondary profile through its own plugin host, or None
     when the in-process router answers (the launch profile, or a bundled plugin). Consent has been
@@ -280,16 +340,28 @@ async def forward_secondary_plugin_request(request, name: str) -> Optional[Respo
     body = await request.body()
     from hermes_cli.plugin_host_http_auth import admitted_for_sensitive_route
     authenticated = admitted_for_sensitive_route(request)
+    pairing = (name == "hermes-mobile-app-connector" and path in ("/pair", "/pair/")
+               and request.method in ("GET", "POST", "DELETE"))
+    deadline = time.monotonic() + HOSTED_REQUEST_TIMEOUT_SECS
 
     def call(timeout: float) -> dict[str, Any]:
         from hermes_cli.plugin_isolation import requested_plugin_host
         from hermes_cli.plugins_revision import source_digest
-        host = requested_plugin_host()  # the active (secondary) profile's own host
         # This profile's own copy has no mount in this process to record a revision at, so its code
         # as it is now is sent: the host re-imports the API on the request after an update.
-        return host.asgi_request(name, str(plugin["_dir"]), str(plugin["_api_file"]), request.method, path,
-                                 query, headers, body, timeout=timeout, authenticated=authenticated,
-                                 revision=source_digest(plugin["_dir"]))
+        with ExitStack() as stack:
+            if pairing:
+                host = stack.enter_context(_pair_host(home, request.method, deadline))
+            else:
+                host = requested_plugin_host()
+            revision = source_digest(plugin["_dir"])
+            if pairing:
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    raise TimeoutError("pairing request deadline")
+            return host.asgi_request(name, str(plugin["_dir"]), str(plugin["_api_file"]), request.method, path,
+                                     query, headers, body, timeout=timeout, authenticated=authenticated,
+                                     revision=revision)
 
     try:
         return await run_hosted_request(home, name, call)
